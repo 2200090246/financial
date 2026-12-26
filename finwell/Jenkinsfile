@@ -42,10 +42,15 @@ pipeline {
             steps {
                 echo '===== CHECKING PODMAN ====='
                 script {
-                    if (isUnix()) {
-                        sh 'podman --version'
+                    def rc = isUnix()
+                        ? sh(script: 'podman --version', returnStatus: true)
+                        : bat(script: 'podman --version', returnStatus: true)
+                    if (rc == 0) {
+                        env.PODMAN_AVAILABLE = 'true'
+                        echo 'Podman is available — container stages will run.'
                     } else {
-                        bat 'podman --version'
+                        env.PODMAN_AVAILABLE = 'false'
+                        echo 'WARNING: Podman is not installed on this agent yet — container stages will be skipped.'
                     }
                 }
             }
@@ -99,6 +104,9 @@ pipeline {
         }
 
         stage('Build Podman Image') {
+            when {
+                expression { env.PODMAN_AVAILABLE == 'true' }
+            }
             steps {
                 echo "===== BUILDING PODMAN IMAGE: ${IMAGE_NAME}:${BUILD_NUMBER} ====="
                 dir('finwell') {
@@ -114,6 +122,9 @@ pipeline {
         }
 
         stage('Verify Image') {
+            when {
+                expression { env.PODMAN_AVAILABLE == 'true' }
+            }
             steps {
                 echo "===== VERIFYING PODMAN IMAGE: ${IMAGE_NAME}:${BUILD_NUMBER} ====="
                 script {
@@ -127,6 +138,9 @@ pipeline {
         }
 
         stage('Run Container Smoke Test') {
+            when {
+                expression { env.PODMAN_AVAILABLE == 'true' }
+            }
             steps {
                 echo "===== RUNNING CONTAINER SMOKE TEST: ${CONTAINER_NAME} ====="
                 script {
@@ -159,10 +173,14 @@ pipeline {
         always {
             echo '===== CLEANUP TEST CONTAINER ====='
             script {
-                if (isUnix()) {
-                    sh "podman rm -f ${CONTAINER_NAME} || true"
+                if (env.PODMAN_AVAILABLE == 'true') {
+                    if (isUnix()) {
+                        sh "podman rm -f ${CONTAINER_NAME} || true"
+                    } else {
+                        bat "podman rm -f ${CONTAINER_NAME} 2>nul || ver >nul"
+                    }
                 } else {
-                    bat "podman rm -f ${CONTAINER_NAME} 2>nul || ver >nul"
+                    echo 'No container cleanup needed (Podman not installed on this agent).'
                 }
             }
             junit allowEmptyResults: true, testResults: 'finwell/target/surefire-reports/*.xml'
