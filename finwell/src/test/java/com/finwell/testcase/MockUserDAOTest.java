@@ -68,7 +68,7 @@ class MockUserDAOTest {
     @Test
     @DisplayName("insertUser binds parameters, defaults status to ACTIVE, and returns generated ID")
     void insertUser_returnsGeneratedId() throws SQLException {
-        Users user = new Users(null, "USER", "mahesh@test.com", "hashedPw", "Mahesh", "9000000001", null);
+        Users user = new Users(0L, "USER", "mahesh@test.com", "hashedPw", "Mahesh", "9000000001", null);
 
         when(connection.prepareStatement(anyString(), eq(Statement.RETURN_GENERATED_KEYS)))
                 .thenReturn(preparedStatement);
@@ -92,7 +92,7 @@ class MockUserDAOTest {
     @Test
     @DisplayName("insertUser throws SQLException when no generated key is returned")
     void insertUser_throwsWhenNoGeneratedKey() throws SQLException {
-        Users user = new Users(null, "USER", "mahesh@test.com", "hashedPw", "Mahesh", "9000000001", "ACTIVE");
+        Users user = new Users(0L, "USER", "mahesh@test.com", "hashedPw", "Mahesh", "9000000001", "ACTIVE");
 
         when(connection.prepareStatement(anyString(), eq(Statement.RETURN_GENERATED_KEYS)))
                 .thenReturn(preparedStatement);

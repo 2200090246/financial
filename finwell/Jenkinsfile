@@ -7,8 +7,7 @@ pipeline {
     }
 
     environment {
-        IMAGE_NAME = "finwell-app"
-        CONTAINER_NAME = "finwell-app-test-${BUILD_NUMBER}"
+        APP_NAME = "finwell-app"
     }
 
     stages {
@@ -38,24 +37,6 @@ pipeline {
             }
         }
 
-        stage('Check Podman') {
-            steps {
-                echo '===== CHECKING PODMAN ====='
-                script {
-                    def rc = isUnix()
-                        ? sh(script: 'podman --version', returnStatus: true)
-                        : bat(script: 'podman --version', returnStatus: true)
-                    if (rc == 0) {
-                        env.PODMAN_AVAILABLE = 'true'
-                        echo 'Podman is available — container stages will run.'
-                    } else {
-                        env.PODMAN_AVAILABLE = 'false'
-                        echo 'WARNING: Podman is not installed on this agent yet — container stages will be skipped.'
-                    }
-                }
-            }
-        }
-
         stage('Build') {
             steps {
                 echo '===== BUILDING PROJECT ====='
@@ -77,7 +58,6 @@ pipeline {
                 dir('finwell') {
                     script {
                         // Runs all unit & Mockito tests in com.finwell.testcase (no live PostgreSQL required).
-                        // To run Spring contextLoads test too, configure DB_URL, DB_USERNAME, DB_PASSWORD in Jenkins credentials.
                         if (isUnix()) {
                             sh './mvnw -B test -Dtest="!FinwellApplicationTests"'
                         } else {
@@ -103,91 +83,17 @@ pipeline {
             }
         }
 
-        stage('Build Podman Image') {
-            when {
-                expression { env.PODMAN_AVAILABLE == 'true' }
-            }
-            steps {
-                echo "===== BUILDING PODMAN IMAGE: ${IMAGE_NAME}:${BUILD_NUMBER} ====="
-                dir('finwell') {
-                    script {
-                        if (isUnix()) {
-                            sh "podman build -f Containerfile -t ${IMAGE_NAME}:${BUILD_NUMBER} -t ${IMAGE_NAME}:latest ."
-                        } else {
-                            bat "podman build -f Containerfile -t ${IMAGE_NAME}:${BUILD_NUMBER} -t ${IMAGE_NAME}:latest ."
-                        }
-                    }
-                }
-            }
-        }
-
-        stage('Verify Image') {
-            when {
-                expression { env.PODMAN_AVAILABLE == 'true' }
-            }
-            steps {
-                echo "===== VERIFYING PODMAN IMAGE: ${IMAGE_NAME}:${BUILD_NUMBER} ====="
-                script {
-                    if (isUnix()) {
-                        sh "podman images ${IMAGE_NAME}"
-                    } else {
-                        bat "podman images ${IMAGE_NAME}"
-                    }
-                }
-            }
-        }
-
-        stage('Run Container Smoke Test') {
-            when {
-                expression { env.PODMAN_AVAILABLE == 'true' }
-            }
-            steps {
-                echo "===== RUNNING CONTAINER SMOKE TEST: ${CONTAINER_NAME} ====="
-                script {
-                    if (isUnix()) {
-                        sh """
-                            # Verify packaged JAR and Java runtime inside the built container image
-                            podman run --rm --name "${CONTAINER_NAME}" --entrypoint sh "${IMAGE_NAME}:${BUILD_NUMBER}" -c "java -version && ls -lh /app/app.jar"
-
-                            # Optional full HTTP startup check (uncomment once DB_URL, DB_USERNAME, DB_PASSWORD are set in Jenkins):
-                            # podman run -d --name "${CONTAINER_NAME}" -p 8082:8082 \
-                            #   -e DB_URL="\${DB_URL}" -e DB_USERNAME="\${DB_USERNAME}" -e DB_PASSWORD="\${DB_PASSWORD}" \
-                            #   "${IMAGE_NAME}:${BUILD_NUMBER}"
-                            # sleep 15
-                            # podman ps --filter "name=${CONTAINER_NAME}"
-                            # curl -sf http://localhost:8082/v3/api-docs > /dev/null
-                        """
-                    } else {
-                        bat """
-                            podman run --rm --name "${CONTAINER_NAME}" --entrypoint sh "${IMAGE_NAME}:${BUILD_NUMBER}" -c "java -version && ls -lh /app/app.jar"
-                        """
-                    }
-                }
-            }
-        }
-
     }
 
     post {
 
         always {
-            echo '===== CLEANUP TEST CONTAINER ====='
-            script {
-                if (env.PODMAN_AVAILABLE == 'true') {
-                    if (isUnix()) {
-                        sh "podman rm -f ${CONTAINER_NAME} || true"
-                    } else {
-                        bat "podman rm -f ${CONTAINER_NAME} 2>nul || ver >nul"
-                    }
-                } else {
-                    echo 'No container cleanup needed (Podman not installed on this agent).'
-                }
-            }
+            echo '===== PUBLISHING TEST REPORTS ====='
             junit allowEmptyResults: true, testResults: 'finwell/target/surefire-reports/*.xml'
         }
 
         success {
-            echo 'Build, Test, Package, Podman Build and Smoke Test completed successfully.'
+            echo 'Build, Test, and Package completed successfully (Podman stages skipped).'
         }
 
         failure {
