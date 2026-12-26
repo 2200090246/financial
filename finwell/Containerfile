@@ -1,0 +1,10 @@
+# FinWell Spring Boot 4 / Java 25 Dockerfile (compatible with Docker and Podman)
+FROM eclipse-temurin:25-jre
+
+WORKDIR /app
+
+COPY target/finwell-*.jar app.jar
+
+EXPOSE 8082
+
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]

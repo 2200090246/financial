@@ -1,0 +1,169 @@
+pipeline {
+
+    agent {
+        // Available reviewer environments:
+        // 'dev_environment' | 'staging_environment' | 'prod_envrionment'
+        label 'dev_environment'
+    }
+
+    environment {
+        IMAGE_NAME = "finwell-app"
+        CONTAINER_NAME = "finwell-app-test-${BUILD_NUMBER}"
+    }
+
+    stages {
+
+        stage('Verify Environment') {
+            steps {
+                echo '===== VERIFYING ENVIRONMENT ====='
+                script {
+                    if (isUnix()) {
+                        sh '''
+                            echo "OS: $(uname -a)"
+                            echo "Workspace: $(pwd)"
+                            java -version
+                            chmod +x ./mvnw
+                            ./mvnw -v
+                        '''
+                    } else {
+                        bat '''
+                            echo Workspace: %CD%
+                            java -version
+                            call mvnw.cmd -v
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Check Podman') {
+            steps {
+                echo '===== CHECKING PODMAN ====='
+                script {
+                    if (isUnix()) {
+                        sh 'podman --version'
+                    } else {
+                        bat 'podman --version'
+                    }
+                }
+            }
+        }
+
+        stage('Build') {
+            steps {
+                echo '===== BUILDING PROJECT ====='
+                script {
+                    if (isUnix()) {
+                        sh './mvnw -B clean compile'
+                    } else {
+                        bat 'call mvnw.cmd -B clean compile'
+                    }
+                }
+            }
+        }
+
+        stage('Test') {
+            steps {
+                echo '===== RUNNING UNIT & MOCKITO TESTS ====='
+                script {
+                    // Runs all unit & Mockito tests in com.finwell.testcase (no live PostgreSQL required).
+                    // To run Spring contextLoads test too, configure DB_URL, DB_USERNAME, DB_PASSWORD in Jenkins credentials.
+                    if (isUnix()) {
+                        sh './mvnw -B test -Dtest="!FinwellApplicationTests"'
+                    } else {
+                        bat 'call mvnw.cmd -B test -Dtest="!FinwellApplicationTests"'
+                    }
+                }
+            }
+        }
+
+        stage('Package') {
+            steps {
+                echo '===== PACKAGING SPRING BOOT JAR ====='
+                script {
+                    if (isUnix()) {
+                        sh './mvnw -B package -DskipTests'
+                    } else {
+                        bat 'call mvnw.cmd -B package -DskipTests'
+                    }
+                }
+            }
+        }
+
+        stage('Build Podman Image') {
+            steps {
+                echo "===== BUILDING PODMAN IMAGE: ${IMAGE_NAME}:${BUILD_NUMBER} ====="
+                script {
+                    if (isUnix()) {
+                        sh "podman build -f Containerfile -t ${IMAGE_NAME}:${BUILD_NUMBER} -t ${IMAGE_NAME}:latest ."
+                    } else {
+                        bat "podman build -f Containerfile -t ${IMAGE_NAME}:${BUILD_NUMBER} -t ${IMAGE_NAME}:latest ."
+                    }
+                }
+            }
+        }
+
+        stage('Verify Image') {
+            steps {
+                echo "===== VERIFYING PODMAN IMAGE: ${IMAGE_NAME}:${BUILD_NUMBER} ====="
+                script {
+                    if (isUnix()) {
+                        sh "podman images ${IMAGE_NAME}"
+                    } else {
+                        bat "podman images ${IMAGE_NAME}"
+                    }
+                }
+            }
+        }
+
+        stage('Run Container Smoke Test') {
+            steps {
+                echo "===== RUNNING CONTAINER SMOKE TEST: ${CONTAINER_NAME} ====="
+                script {
+                    if (isUnix()) {
+                        sh """
+                            # Verify packaged JAR and Java runtime inside the built container image
+                            podman run --rm --name "${CONTAINER_NAME}" --entrypoint sh "${IMAGE_NAME}:${BUILD_NUMBER}" -c "java -version && ls -lh /app/app.jar"
+
+                            # Optional full HTTP startup check (uncomment once DB_URL, DB_USERNAME, DB_PASSWORD are set in Jenkins):
+                            # podman run -d --name "${CONTAINER_NAME}" -p 8082:8082 \
+                            #   -e DB_URL="\${DB_URL}" -e DB_USERNAME="\${DB_USERNAME}" -e DB_PASSWORD="\${DB_PASSWORD}" \
+                            #   "${IMAGE_NAME}:${BUILD_NUMBER}"
+                            # sleep 15
+                            # podman ps --filter "name=${CONTAINER_NAME}"
+                            # curl -sf http://localhost:8082/v3/api-docs > /dev/null
+                        """
+                    } else {
+                        bat """
+                            podman run --rm --name "${CONTAINER_NAME}" --entrypoint sh "${IMAGE_NAME}:${BUILD_NUMBER}" -c "java -version && ls -lh /app/app.jar"
+                        """
+                    }
+                }
+            }
+        }
+
+    }
+
+    post {
+
+        always {
+            echo '===== CLEANUP TEST CONTAINER ====='
+            script {
+                if (isUnix()) {
+                    sh "podman rm -f ${CONTAINER_NAME} || true"
+                } else {
+                    bat "podman rm -f ${CONTAINER_NAME} 2>nul || ver >nul"
+                }
+            }
+            junit allowEmptyResults: true, testResults: 'target/surefire-reports/*.xml'
+        }
+
+        success {
+            echo 'Build, Test, Package, Podman Build and Smoke Test completed successfully.'
+        }
+
+        failure {
+            echo 'Pipeline failed. Check the console output.'
+        }
+    }
+}
