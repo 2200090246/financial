@@ -16,21 +16,23 @@ pipeline {
         stage('Verify Environment') {
             steps {
                 echo '===== VERIFYING ENVIRONMENT ====='
-                script {
-                    if (isUnix()) {
-                        sh '''
-                            echo "OS: $(uname -a)"
-                            echo "Workspace: $(pwd)"
-                            java -version
-                            chmod +x ./mvnw
-                            ./mvnw -v
-                        '''
-                    } else {
-                        bat '''
-                            echo Workspace: %CD%
-                            java -version
-                            call mvnw.cmd -v
-                        '''
+                dir('finwell') {
+                    script {
+                        if (isUnix()) {
+                            sh '''
+                                echo "OS: $(uname -a)"
+                                echo "Workspace: $(pwd)"
+                                java -version
+                                chmod +x ./mvnw
+                                ./mvnw -v
+                            '''
+                        } else {
+                            bat '''
+                                echo Workspace: %CD%
+                                java -version
+                                call mvnw.cmd -v
+                            '''
+                        }
                     }
                 }
             }
@@ -52,11 +54,13 @@ pipeline {
         stage('Build') {
             steps {
                 echo '===== BUILDING PROJECT ====='
-                script {
-                    if (isUnix()) {
-                        sh './mvnw -B clean compile'
-                    } else {
-                        bat 'call mvnw.cmd -B clean compile'
+                dir('finwell') {
+                    script {
+                        if (isUnix()) {
+                            sh './mvnw -B clean compile'
+                        } else {
+                            bat 'call mvnw.cmd -B clean compile'
+                        }
                     }
                 }
             }
@@ -65,13 +69,15 @@ pipeline {
         stage('Test') {
             steps {
                 echo '===== RUNNING UNIT & MOCKITO TESTS ====='
-                script {
-                    // Runs all unit & Mockito tests in com.finwell.testcase (no live PostgreSQL required).
-                    // To run Spring contextLoads test too, configure DB_URL, DB_USERNAME, DB_PASSWORD in Jenkins credentials.
-                    if (isUnix()) {
-                        sh './mvnw -B test -Dtest="!FinwellApplicationTests"'
-                    } else {
-                        bat 'call mvnw.cmd -B test -Dtest="!FinwellApplicationTests"'
+                dir('finwell') {
+                    script {
+                        // Runs all unit & Mockito tests in com.finwell.testcase (no live PostgreSQL required).
+                        // To run Spring contextLoads test too, configure DB_URL, DB_USERNAME, DB_PASSWORD in Jenkins credentials.
+                        if (isUnix()) {
+                            sh './mvnw -B test -Dtest="!FinwellApplicationTests"'
+                        } else {
+                            bat 'call mvnw.cmd -B test -Dtest="!FinwellApplicationTests"'
+                        }
                     }
                 }
             }
@@ -80,11 +86,13 @@ pipeline {
         stage('Package') {
             steps {
                 echo '===== PACKAGING SPRING BOOT JAR ====='
-                script {
-                    if (isUnix()) {
-                        sh './mvnw -B package -DskipTests'
-                    } else {
-                        bat 'call mvnw.cmd -B package -DskipTests'
+                dir('finwell') {
+                    script {
+                        if (isUnix()) {
+                            sh './mvnw -B package -DskipTests'
+                        } else {
+                            bat 'call mvnw.cmd -B package -DskipTests'
+                        }
                     }
                 }
             }
@@ -93,11 +101,13 @@ pipeline {
         stage('Build Podman Image') {
             steps {
                 echo "===== BUILDING PODMAN IMAGE: ${IMAGE_NAME}:${BUILD_NUMBER} ====="
-                script {
-                    if (isUnix()) {
-                        sh "podman build -f Containerfile -t ${IMAGE_NAME}:${BUILD_NUMBER} -t ${IMAGE_NAME}:latest ."
-                    } else {
-                        bat "podman build -f Containerfile -t ${IMAGE_NAME}:${BUILD_NUMBER} -t ${IMAGE_NAME}:latest ."
+                dir('finwell') {
+                    script {
+                        if (isUnix()) {
+                            sh "podman build -f Containerfile -t ${IMAGE_NAME}:${BUILD_NUMBER} -t ${IMAGE_NAME}:latest ."
+                        } else {
+                            bat "podman build -f Containerfile -t ${IMAGE_NAME}:${BUILD_NUMBER} -t ${IMAGE_NAME}:latest ."
+                        }
                     }
                 }
             }
@@ -155,7 +165,7 @@ pipeline {
                     bat "podman rm -f ${CONTAINER_NAME} 2>nul || ver >nul"
                 }
             }
-            junit allowEmptyResults: true, testResults: 'target/surefire-reports/*.xml'
+            junit allowEmptyResults: true, testResults: 'finwell/target/surefire-reports/*.xml'
         }
 
         success {
