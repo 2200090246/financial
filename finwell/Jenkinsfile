@@ -1,103 +1,93 @@
 pipeline {
-
-    agent {
-        // Available reviewer environments:
-        // 'dev_environment' | 'staging_environment' | 'prod_envrionment'
-        label 'dev_environment'
-    }
+    agent { label 'dev_environment' }
 
     environment {
-        APP_NAME = "finwell-app"
+        CONTAINERS_MACHINE_PROVIDER = 'hyperv'
+        APP_NAME = 'finwell-app'
+        APP_PORT = '8082'
+        IMAGE_NAME = "localhost/finwell-app:${BUILD_NUMBER}"
+        DB_URL = credentials('DB_URL')
+        DB_USERNAME = credentials('DB_USERNAME')
+        DB_PASSWORD = credentials('DB_PASSWORD')
     }
 
     stages {
-
         stage('Verify Environment') {
             steps {
-                echo '===== VERIFYING ENVIRONMENT ====='
                 dir('finwell') {
-                    script {
-                        if (isUnix()) {
-                            sh '''
-                                echo "OS: $(uname -a)"
-                                echo "Workspace: $(pwd)"
-                                java -version
-                                chmod +x ./mvnw
-                                ./mvnw -v
-                            '''
-                        } else {
-                            bat '''
-                                echo Workspace: %CD%
-                                java -version
-                                call mvnw.cmd -v
-                            '''
-                        }
-                    }
+                    bat '''
+                        java -version
+                        mvn -version
+                        podman --version
+                        podman machine list
+                        podman images
+                    '''
                 }
             }
         }
 
         stage('Build') {
             steps {
-                echo '===== BUILDING PROJECT ====='
                 dir('finwell') {
-                    script {
-                        if (isUnix()) {
-                            sh './mvnw -B clean compile'
-                        } else {
-                            bat 'call mvnw.cmd -B clean compile'
-                        }
-                    }
+                    bat 'mvn -B clean compile'
                 }
             }
         }
 
         stage('Test') {
             steps {
-                echo '===== RUNNING UNIT & MOCKITO TESTS ====='
                 dir('finwell') {
-                    script {
-                        // Runs all unit & Mockito tests in com.finwell.testcase (no live PostgreSQL required).
-                        if (isUnix()) {
-                            sh './mvnw -B test -Dtest="!FinwellApplicationTests"'
-                        } else {
-                            bat 'call mvnw.cmd -B test -Dtest="!FinwellApplicationTests"'
-                        }
-                    }
+                    bat 'mvn -B test -Dtest="!FinwellApplicationTests"'
                 }
             }
         }
 
         stage('Package') {
             steps {
-                echo '===== PACKAGING SPRING BOOT JAR ====='
                 dir('finwell') {
-                    script {
-                        if (isUnix()) {
-                            sh './mvnw -B package -DskipTests'
-                        } else {
-                            bat 'call mvnw.cmd -B package -DskipTests'
-                        }
-                    }
+                    bat 'mvn -B package -DskipTests'
                 }
             }
         }
 
+        stage('Podman Image Build') {
+            steps {
+                dir('finwell') {
+                    bat 'podman build --pull=never -t %IMAGE_NAME% -f Containerfile .'
+                    bat 'podman images %IMAGE_NAME%'
+                }
+            }
+        }
+
+        stage('Podman Deployment') {
+            steps {
+                bat '''
+                    podman rm -f %APP_NAME% 2>nul || echo No previous container
+                    podman run -d --name %APP_NAME% -p %APP_PORT%:%APP_PORT% ^
+                        --env DB_URL --env DB_USERNAME --env DB_PASSWORD ^
+                        %IMAGE_NAME%
+                '''
+            }
+        }
+
+        stage('Verify Deployment') {
+            steps {
+                bat '''
+                    ping -n 11 127.0.0.1 >nul
+                    podman container inspect --format "{{.State.Running}}" %APP_NAME% | findstr /x true
+                    podman ps --filter name=%APP_NAME%
+                    podman logs --tail 50 %APP_NAME%
+                '''
+            }
+        }
     }
 
     post {
-
         always {
-            echo '===== PUBLISHING TEST REPORTS ====='
             junit allowEmptyResults: true, testResults: 'finwell/target/surefire-reports/*.xml'
+            archiveArtifacts allowEmptyArchive: true, artifacts: 'finwell/target/*.jar', fingerprint: true
         }
-
-        success {
-            echo 'Build, Test, and Package completed successfully (Podman stages skipped).'
-        }
-
-        failure {
-            echo 'Pipeline failed. Check the console output.'
-        }
+        success { echo 'FinWell build, tests, package and Podman deployment completed.' }
+        failure { echo 'Pipeline failed. Check console output.' }
     }
 }

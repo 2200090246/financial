@@ -1,152 +1,211 @@
 package com.finwell.testcase;
 
-import com.finwell.dto.GoalProgressDTO;
-import com.finwell.entity.UserProfiles;
-import com.finwell.serviceimpl.WellnessScoringServiceImpl;
-
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
-
-import java.lang.reflect.Method;
-import java.sql.Date;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.List;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.Connection;
+import java.sql.Date;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import com.finwell.dto.UserDashboardDTO;
+import com.finwell.entity.Users;
+import com.finwell.entity.WellnessScores;
+import com.finwell.exception.ValidationException;
+import com.finwell.jdbc.DBConnection;
+import com.finwell.serviceimpl.AuthServiceImpl;
+import com.finwell.serviceimpl.FinancialServiceImpl;
+import com.finwell.serviceimpl.WellnessScoringServiceImpl;
+
 class WellnessScoringServiceImplTest {
+    private final WellnessScoringServiceImpl service = new WellnessScoringServiceImpl();
+    private long userId;
 
-    private WellnessScoringServiceImpl service;
-
-    @BeforeEach
-    void setUp() {
-        service = new WellnessScoringServiceImpl();
-    }
-
-    private Object invokePrivate(String name, Class<?>[] paramTypes, Object... args) throws Exception {
-        Method method = WellnessScoringServiceImpl.class.getDeclaredMethod(name, paramTypes);
-        method.setAccessible(true);
-        return method.invoke(service, args);
+    @AfterEach
+    void tearDown() throws Exception {
+        clean(userId);
     }
 
     @Test
-    @DisplayName("resolveMonthlyIncome prefers declared income and falls back to transactions")
-    void resolveMonthlyIncome_precedence() throws Exception {
-        Class<?>[] sig = {UserProfiles.class, double.class};
-        UserProfiles withDeclared = new UserProfiles(1L, Date.valueOf("1995-01-01"), 50000.0);
-        assertEquals(50000.0, (double) invokePrivate("resolveMonthlyIncome", sig, withDeclared, 80000.0));
-
-        UserProfiles withNull = new UserProfiles(1L, Date.valueOf("1995-01-01"), null);
-        assertEquals(30000.0, (double) invokePrivate("resolveMonthlyIncome", sig, withNull, 30000.0));
-
-        assertEquals(25000.0, (double) invokePrivate("resolveMonthlyIncome", sig, null, 25000.0));
+    void calculateAndSaveScore_persistsExpectedComponents() throws Exception {
+        Users u = newUser();
+        userId = u.getUserId();
+        new AuthServiceImpl().saveUserProfile(userId, Date.valueOf("1995-01-01"), 50000.0);
+        WellnessScores score = service.calculateAndSaveScore(userId);
+        assertNotNull(score);
+        assertTrue(score.getScoreId() > 0);
+        assertEquals((short) 61, (short) score.getScore());
+        assertEquals(4, scalar("SELECT count(*) FROM score_components WHERE score_id=?", score.getScoreId()));
+        assertEquals(1, scalar("SELECT count(*) FROM wellness_scores WHERE score_id=?", score.getScoreId()));
+        assertEquals(score.getScoreId(), service.getScoreHistory(userId).get(0).getScoreId());
     }
 
     @Test
-    @DisplayName("BudgetingScore covers Path A (budget set) thresholds")
-    void computeBudgetingScore_pathA() throws Exception {
-        Class<?>[] sig = {double.class, double.class, double.class, double.class, double.class};
-        assertEquals((short) 100, (short) invokePrivate("BudgetingScore", sig, 50000.0, 0.0, 10000.0, 8500.0, 8500.0));
-        assertEquals((short) 85, (short) invokePrivate("BudgetingScore", sig, 50000.0, 0.0, 10000.0, 10000.0, 10000.0));
-        assertEquals((short) 60, (short) invokePrivate("BudgetingScore", sig, 50000.0, 0.0, 10000.0, 11500.0, 11500.0));
-        assertEquals((short) 40, (short) invokePrivate("BudgetingScore", sig, 50000.0, 0.0, 10000.0, 13000.0, 13000.0));
-        assertEquals((short) 20, (short) invokePrivate("BudgetingScore", sig, 50000.0, 0.0, 10000.0, 15000.0, 15000.0));
+    void calculateAndSaveScore_budgetExceededFlagsOverspendingRisk() throws Exception {
+        userId = newUser().getUserId();
+        new AuthServiceImpl().saveUserProfile(userId, Date.valueOf("1995-01-01"), 50000.0);
+        FinancialServiceImpl fin = new FinancialServiceImpl();
+        int dining = category("DINING_OUT");
+        Date today = Date.valueOf(LocalDate.now());
+        fin.setBudget(userId, dining, today, 5000, null, null);
+        fin.addTransaction(userId, dining, 8000, today, null, null);
+
+        WellnessScores score = service.calculateAndSaveScore(userId);
+        UserDashboardDTO dashboard = service.getUserDashboard(userId);
+        assertTrue(dashboard.getRiskAlerts().stream().anyMatch(r -> "OVERSPENDING".equals(r.getRiskName())));
+        assertEquals(1, scalar(
+                "SELECT count(*) FROM identified_financial_risks ifr JOIN risk_types rt ON rt.risk_type_id=ifr.risk_type_id WHERE ifr.score_id=? AND rt.name='OVERSPENDING'",
+                score.getScoreId()));
     }
 
     @Test
-    @DisplayName("BudgetingScore covers Path B (no budget) thresholds and zero income")
-    void computeBudgetingScore_pathB() throws Exception {
-        Class<?>[] sig = {double.class, double.class, double.class, double.class, double.class};
-        assertEquals((short) 50, (short) invokePrivate("BudgetingScore", sig, 0.0, 0.0, 0.0, 0.0, 0.0));
-        assertEquals((short) 30, (short) invokePrivate("BudgetingScore", sig, 0.0, 0.0, 0.0, 0.0, 2000.0));
-        assertEquals((short) 95, (short) invokePrivate("BudgetingScore", sig, 50000.0, 10000.0, 0.0, 0.0, 10000.0));
-        assertEquals((short) 80, (short) invokePrivate("BudgetingScore", sig, 50000.0, 15000.0, 0.0, 0.0, 15000.0));
-        assertEquals((short) 55, (short) invokePrivate("BudgetingScore", sig, 50000.0, 22500.0, 0.0, 0.0, 22500.0));
-        assertEquals((short) 30, (short) invokePrivate("BudgetingScore", sig, 50000.0, 25000.0, 0.0, 0.0, 25000.0));
+    void calculateAndSaveScore_highInterestDebtAndHighDtiFlagRisks() throws Exception {
+        userId = newUser().getUserId();
+        new AuthServiceImpl().saveUserProfile(userId, Date.valueOf("1995-01-01"), 50000.0);
+        new FinancialServiceImpl().addDebt(userId, "CREDIT_CARD", 200000, 24.0, 25000.0);
+
+        service.calculateAndSaveScore(userId);
+        UserDashboardDTO dashboard = service.getUserDashboard(userId);
+        assertTrue(dashboard.getRiskAlerts().stream().anyMatch(r -> "HIGH_INTEREST_DEBT".equals(r.getRiskName())));
+        assertTrue(dashboard.getRiskAlerts().stream().anyMatch(r -> "HIGH_DEBT_BURDEN".equals(r.getRiskName())));
     }
 
     @Test
-    @DisplayName("computeDebtScore covers debt-free, zero income, and all DTI bands")
-    void computeDebtScore_allBands() throws Exception {
-        Class<?>[] sig = {double.class, double.class, boolean.class};
-        assertEquals((short) 100, (short) invokePrivate("computeDebtScore", sig, 50000.0, 0.0, true));
-        assertEquals((short) 100, (short) invokePrivate("computeDebtScore", sig, 50000.0, 0.0, false));
-        assertEquals((short) 20, (short) invokePrivate("computeDebtScore", sig, 0.0, 5000.0, false));
-        assertEquals((short) 90, (short) invokePrivate("computeDebtScore", sig, 50000.0, 10000.0, false));
-        assertEquals((short) 75, (short) invokePrivate("computeDebtScore", sig, 50000.0, 15000.0, false));
-        assertEquals((short) 55, (short) invokePrivate("computeDebtScore", sig, 50000.0, 20000.0, false));
-        assertEquals((short) 35, (short) invokePrivate("computeDebtScore", sig, 50000.0, 25000.0, false));
-        assertEquals((short) 15, (short) invokePrivate("computeDebtScore", sig, 50000.0, 30000.0, false));
+    void calculateAndSaveScore_insuranceAndGoalsImprovePersistedScore() throws Exception {
+        userId = newUser().getUserId();
+        new AuthServiceImpl().saveUserProfile(userId, Date.valueOf("1995-01-01"), 100000.0);
+        FinancialServiceImpl fin = new FinancialServiceImpl();
+        fin.addInsurancePolicy(userId, "HEALTH", 1000000, 15000, Date.valueOf("2030-12-31"));
+        fin.addInsurancePolicy(userId, "LIFE", 11000000, 25000, Date.valueOf("2045-12-31"));
+        long goal = fin.addGoal(userId, "RETIREMENT", 500000, Date.valueOf("2040-01-01"));
+        fin.addSavings(userId, "GOAL", goal, 500000, Date.valueOf(LocalDate.now()));
+
+        WellnessScores score = service.calculateAndSaveScore(userId);
+        assertTrue(score.getScore() >= 90);
     }
 
     @Test
-    @DisplayName("computeInsuranceScore applies 10x annual income rule and Health/Life bonus")
-    void computeInsuranceScore_allCases() throws Exception {
-        Class<?>[] sig = {double.class, double.class, boolean.class, boolean.class};
-        assertEquals((short) 10, (short) invokePrivate("computeInsuranceScore", sig, 50000.0, 0.0, false, false));
-        assertEquals((short) 50, (short) invokePrivate("computeInsuranceScore", sig, 0.0, 500000.0, false, false));
-        assertEquals((short) 80, (short) invokePrivate("computeInsuranceScore", sig, 0.0, 500000.0, true, true));
-        assertEquals((short) 21, (short) invokePrivate("computeInsuranceScore", sig, 50000.0, 500000.0, true, false));
-        assertEquals((short) 100, (short) invokePrivate("computeInsuranceScore", sig, 100000.0, 12000000.0, true, true));
-        assertEquals((short) 70, (short) invokePrivate("computeInsuranceScore", sig, 50000.0, 6000000.0, false, false));
+    void calculateAndSaveScore_zeroDebtPersistsDebtScoreHundred() throws Exception {
+        userId = newUser().getUserId();
+        new AuthServiceImpl().saveUserProfile(userId, Date.valueOf("1995-01-01"), 60000.0);
+        WellnessScores score = service.calculateAndSaveScore(userId);
+        assertEquals(100, scalar(
+                "SELECT component_score FROM score_components WHERE score_id=? AND component='DEBT_MANAGEMENT'",
+                score.getScoreId()));
     }
 
     @Test
-    @DisplayName("computeGoalScore handles empty, cancelled, achieved, and mixed goals")
-    void computeGoalScore_allCases() throws Exception {
-        Class<?>[] sig = {List.class};
-        assertEquals((short) 40, (short) invokePrivate("computeGoalScore", sig, Collections.emptyList()));
+    void getScoreHistory_ordersLatestSnapshotFirst() throws Exception {
+        userId = newUser().getUserId();
+        new AuthServiceImpl().saveUserProfile(userId, Date.valueOf("1995-01-01"), 50000.0);
+        WellnessScores first = service.calculateAndSaveScore(userId);
+        WellnessScores second = service.calculateAndSaveScore(userId);
 
-        GoalProgressDTO cancelled = new GoalProgressDTO(1L, "VEHICLE", 500000.0, 0.0, 0.0,
-                Date.valueOf("2030-01-01"), "CANCELLED");
-        assertEquals((short) 40, (short) invokePrivate("computeGoalScore", sig, List.of(cancelled)));
-
-        GoalProgressDTO achievedNoSavings = new GoalProgressDTO(2L, "TRAVEL", 100000.0, 0.0, 0.0,
-                Date.valueOf("2028-01-01"), "ACHIEVED");
-        assertEquals((short) 100, (short) invokePrivate("computeGoalScore", sig, List.of(achievedNoSavings)));
-
-        GoalProgressDTO home = new GoalProgressDTO(3L, "HOME", 1000000.0, 200000.0, 20.0,
-                Date.valueOf("2032-01-01"), "IN_PROGRESS");
-        GoalProgressDTO ret = new GoalProgressDTO(4L, "RETIREMENT", 500000.0, 400000.0, 80.0,
-                Date.valueOf("2040-01-01"), "IN_PROGRESS");
-        assertEquals((short) 20, (short) invokePrivate("computeGoalScore", sig, Arrays.asList(home, cancelled)));
-        assertEquals((short) 90, (short) invokePrivate("computeGoalScore", sig, Arrays.asList(ret, achievedNoSavings)));
+        List<WellnessScores> history = service.getScoreHistory(userId);
+        assertTrue(history.size() >= 2);
+        assertEquals(second.getScoreId(), history.get(0).getScoreId());
+        assertEquals(first.getScoreId(), history.get(1).getScoreId());
     }
 
     @Test
-    @DisplayName("clamp restricts scores to [0, 100]")
-    void clamp_restrictsRange() throws Exception {
-        Class<?>[] sig = {int.class};
-        assertEquals((short) 0, (short) invokePrivate("clamp", sig, -15));
-        assertEquals((short) 65, (short) invokePrivate("clamp", sig, 65));
-        assertEquals((short) 100, (short) invokePrivate("clamp", sig, 140));
+    void dashboard_readsActualScoreAndProfile() throws Exception {
+        Users u = newUser();
+        userId = u.getUserId();
+        new AuthServiceImpl().saveUserProfile(userId, Date.valueOf("1995-01-01"), 50000.0);
+        WellnessScores score = service.calculateAndSaveScore(userId);
+        UserDashboardDTO dashboard = service.getUserDashboard(userId);
+        assertNotNull(dashboard);
+        assertEquals(userId, dashboard.getUserId());
+        assertEquals(score.getScoreId(), dashboard.getLatestScore().getScoreId());
+        assertEquals(4, dashboard.getScoreComponents().size());
     }
 
     @Test
-    @DisplayName("hasFinancialData blocks empty users and allows users with any financial entry")
-    void hasFinancialData_guard() throws Exception {
-        Class<?>[] sig = {double.class, double.class, double.class, boolean.class, boolean.class, boolean.class, double.class};
-        assertFalse((boolean) invokePrivate("hasFinancialData", sig, 0.0, 0.0, 0.0, false, false, false, 0.0));
-        assertTrue((boolean) invokePrivate("hasFinancialData", sig, 25000.0, 0.0, 0.0, false, false, false, 0.0));
-        assertTrue((boolean) invokePrivate("hasFinancialData", sig, 0.0, 1500.0, 0.0, false, false, false, 0.0));
-        assertTrue((boolean) invokePrivate("hasFinancialData", sig, 0.0, 0.0, 5000.0, false, false, false, 0.0));
-        assertTrue((boolean) invokePrivate("hasFinancialData", sig, 0.0, 0.0, 0.0, true, false, false, 0.0));
-        assertTrue((boolean) invokePrivate("hasFinancialData", sig, 0.0, 0.0, 0.0, false, true, false, 0.0));
-        assertTrue((boolean) invokePrivate("hasFinancialData", sig, 0.0, 0.0, 0.0, false, false, true, 0.0));
-        assertTrue((boolean) invokePrivate("hasFinancialData", sig, 0.0, 0.0, 0.0, false, false, false, 1000.0));
+    void emptyFinancialProfile_rejectsScore() throws Exception {
+        Users u = newUser();
+        userId = u.getUserId();
+        assertThrows(ValidationException.class, () -> service.calculateAndSaveScore(userId));
     }
 
-    @Test
-    @DisplayName("End-to-end average matches Brand-New User (61) and Rahul (29) scenarios")
-    void overallScore_scenarioAverages() throws Exception {
-        short newUserOverall = (short) Math.round((95 + 100 + 10 + 40) / 4.0);
-        assertEquals((short) 61, newUserOverall);
+    private static String email() {
+        return "junit_" + UUID.randomUUID().toString().replace("-", "") + "@finwell.test";
+    }
 
-        short rahulOverall = (short) Math.round((40 + 35 + 21 + 20) / 4.0);
-        assertEquals((short) 29, rahulOverall);
+    private static Users newUser() throws Exception {
+        return new AuthServiceImpl().registerUser("JUnit User", email(), "9876543210", "secret123");
+    }
+
+    private static long scalar(String sql, long id) throws Exception {
+        try (Connection c = DBConnection.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private static void delete(Connection c, String sql, long... ids) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            for (int i = 0; i < ids.length; i++) {
+                ps.setLong(i + 1, ids[i]);
+            }
+            ps.executeUpdate();
+        }
+    }
+
+    private static void clean(long id) throws Exception {
+        if (id <= 0) {
+            return;
+        }
+        try (Connection c = DBConnection.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                delete(c,
+                        "DELETE FROM action_plans WHERE consultation_id IN (SELECT consultation_id FROM consultation_requests WHERE user_id = ? OR advisor_id = ?)",
+                        id, id);
+                delete(c, "DELETE FROM consultation_requests WHERE user_id = ? OR advisor_id = ?", id, id);
+                delete(c, "DELETE FROM notifications WHERE recipient_user_id = ?", id);
+                delete(c, "DELETE FROM notifications WHERE sender_user_id = ?", id);
+                delete(c,
+                        "DELETE FROM identified_financial_risks WHERE score_id IN (SELECT score_id FROM wellness_scores WHERE user_id = ?)",
+                        id);
+                delete(c, "DELETE FROM wellness_scores WHERE user_id = ?", id);
+                delete(c, "DELETE FROM financial_transactions WHERE user_id = ?", id);
+                delete(c, "DELETE FROM budgets WHERE user_id = ?", id);
+                delete(c, "DELETE FROM savings WHERE user_id = ?", id);
+                delete(c, "DELETE FROM financial_goals WHERE user_id = ?", id);
+                delete(c, "DELETE FROM debts WHERE user_id = ?", id);
+                delete(c, "DELETE FROM insurance_policies WHERE user_id = ?", id);
+                delete(c, "DELETE FROM user_profiles WHERE user_id = ?", id);
+                delete(c, "DELETE FROM company_profiles WHERE staff_id = ?", id);
+                delete(c, "DELETE FROM audit_logs WHERE actor_user_id = ?", id);
+                delete(c, "DELETE FROM users WHERE user_id = ?", id);
+                c.commit();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            }
+        }
+    }
+
+    private static int category(String name) throws Exception {
+        try (Connection c = DBConnection.getConnection();
+                PreparedStatement ps = c
+                        .prepareStatement("SELECT category_id FROM transaction_categories WHERE name = ?")) {
+            ps.setString(1, name);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next(), "Missing seeded category " + name);
+                return rs.getInt(1);
+            }
+        }
     }
 }
