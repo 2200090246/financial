@@ -2,7 +2,7 @@ pipeline {
     agent { label 'dev_environment' }
 
     environment {
-        CONTAINERS_MACHINE_PROVIDER = 'hyperv'
+        CONTAINERS_MACHINE_PROVIDER = 'wsl'
         APP_NAME = 'finwell-app'
         APP_PORT = '8082'
         IMAGE_NAME = "localhost/finwell-app:${BUILD_NUMBER}"
