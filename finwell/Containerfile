@@ -1,6 +1,6 @@
 # Uses eclipse-temurin:25-jre to match E:\ilp\finwell\pom.xml (<java.version>25</java.version>).
 # On your Java 17/21 office laptop, keep docker.io/library/eclipse-temurin:21-jre.
-FROM docker.io/library/eclipse-temurin:25-jre
+FROM docker.io/library/eclipse-temurin:21-jre
 
 WORKDIR /app
 
